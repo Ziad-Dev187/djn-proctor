@@ -1,0 +1,33 @@
+<Project>
+  <!-- Shared supply-chain settings for every Windows project.
+       .NET 10 is the supported LTS line; global.json at the repo root
+       pins the SDK so local, CI, and release builds resolve the same
+       runtime patch instead of whatever happens to be installed. -->
+  <PropertyGroup>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <!-- Locked by default, not only when a script remembers the flag:
+         a restore that would change the resolved graph fails instead
+         of silently rewriting a lock file. Updating a package on
+         purpose is the one exception: restore once with
+         -p:RestoreLockedMode=false, then review the lock diff.
+         Core opts out in its own project file because it has no lock
+         file and no packages; the App and Tests locks pin the graph. -->
+    <RestoreLockedMode>true</RestoreLockedMode>
+    <!-- Audit direct and transitive packages on every restore.
+         WarningsAsErrors below turns a known-vulnerability warning
+         (NU1900-NU1904) into a failed restore, not a log line. -->
+    <NuGetAudit>true</NuGetAudit>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <NuGetAuditLevel>low</NuGetAuditLevel>
+    <WarningsAsErrors>$(WarningsAsErrors);NU1900;NU1901;NU1902;NU1903;NU1904</WarningsAsErrors>
+    <!-- The tree currently builds warning-free; keep it that way.
+         If a future SDK adds a warning, fix the cause or scope the
+         exception to that warning code here, with a reason. -->
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Deterministic>true</Deterministic>
+    <!-- No git hash in the informational version: the shipped
+         version is exactly the release version, and the same
+         source must build the same bytes with or without .git. -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+</Project>

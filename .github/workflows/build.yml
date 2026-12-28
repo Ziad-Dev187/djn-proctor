@@ -1,0 +1,235 @@
+name: build
+
+on:
+  push:
+  pull_request:
+
+# Read-only: CI never publishes releases and uses no secrets.
+#
+# Runner labels (ubuntu-24.04, windows-2022), the Temurin 17
+# patch, and the runner's Python 3 and bash patch levels float
+# with the runner images: GitHub offers no digest pin for a
+# hosted image, and setup-java takes a major version here, not
+# an exact build. So CI proves the code builds and passes on
+# current images, not that two runs are bit-identical; the
+# checks job prints the floating interpreter versions so a
+# run records what actually judged it.
+# What is pinned: action SHAs below, the exact .NET SDK named in
+# global.json (setup-dotnet installs that version, and
+# rollForward is disabled so nothing else satisfies it), NuGet
+# packages by lock file from nuget.org only, Android
+# build-tools/platform 34, and the R8 jar by SHA-256.
+#
+# Job order is part of the supply-chain check: the Windows artifact
+# is uploaded only by a job that needs every check job, so a failed
+# version, notice, SBOM, or release-assembly check means no
+# artifact leaves CI at all.
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Version, notice, and supply-chain consistency
+        run: bash scripts/check-versions.sh
+      - name: Shell and Python script syntax
+        run: |
+          bash -n src/android/build.sh src/windows/build.sh
+          bash -n scripts/check-versions.sh scripts/make-release.sh scripts/update-notices.sh
+          sh -n src/android/tests/run.sh
+          python3 -I -B -c 'import sys; [compile(open(p, "rb").read(), p, "exec") for p in sys.argv[1:]]' scripts/verify-binaries.py scripts/validate-sbom.py scripts/mutation-test.py src/android/tools/make_icon.py
+      - name: Floating toolchain versions on this runner
+        run: |
+          python3 -I --version
+          bash --version | head -n 1
+
+  core-tests:
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          # The exact SDK version lives in global.json;
+          # setup-dotnet installs exactly that version.
+          global-json-file: global.json
+      - run: dotnet restore src/windows/DjnProctor.Tests --locked-mode
+      - run: dotnet run --project src/windows/DjnProctor.Tests -c Release --no-restore
+
+  android-tests:
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Android core tests (JVM, no device)
+        run: sh src/android/tests/run.sh
+
+  # Build check only. CI has no project signing key, so build.sh
+  # generates a throwaway keystore on the runner. The APK is not
+  # uploaded: an ephemeral-key APK must never be distributed.
+  android-apk-build-check:
+    name: Android APK build check (ephemeral CI key, not for distribution)
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Build APK with an ephemeral CI key (build check only)
+        run: |
+          export DJN_ANDROID_TOOLCHAIN="$RUNNER_TEMP/toolchain"
+          export DJN_SIGNING_DIR="$RUNNER_TEMP/djn-proctor-signing"
+          export DJN_ALLOW_GENERATE_KEY=1
+          mkdir -p "$DJN_ANDROID_TOOLCHAIN/sdk"
+          test -d "$ANDROID_HOME/build-tools/34.0.0" || { echo "build-tools 34.0.0 missing on runner" >&2; exit 1; }
+          test -d "$ANDROID_HOME/platforms/android-34" || { echo "platform android-34 missing on runner" >&2; exit 1; }
+          ln -s "$ANDROID_HOME/build-tools" "$DJN_ANDROID_TOOLCHAIN/sdk/build-tools"
+          ln -s "$ANDROID_HOME/platforms" "$DJN_ANDROID_TOOLCHAIN/sdk/platforms"
+          ln -s "$JAVA_HOME" "$DJN_ANDROID_TOOLCHAIN/jdk17"
+          curl --proto '=https' --tlsv1.2 --retry 3 -fsSL -o "$DJN_ANDROID_TOOLCHAIN/r8-8.5.35.jar" \
+            https://storage.googleapis.com/r8-releases/raw/8.5.35/r8lib.jar
+          echo "4733945987ee0a840fafc34080b135259e01678412e07212b23f706334290294  $DJN_ANDROID_TOOLCHAIN/r8-8.5.35.jar" | sha256sum -c -
+          cd src/android && bash build.sh
+      # Exact APK entry allowlist, compiled manifest package,
+      # permissions and version, embedded licence texts byte for
+      # byte in res/raw order.
+      - name: Verify APK contents
+        run: python3 -I scripts/verify-binaries.py --apk publish/android/djn-proctor.apk --expect-from-source
+      # Signature validity under whatever key signed it (here the
+      # ephemeral CI key): verify-binaries checks the signing
+      # block's shape, apksigner checks the signatures themselves.
+      - name: Verify APK signature (ephemeral CI key)
+        run: |
+          export DJN_ANDROID_TOOLCHAIN="$RUNNER_TEMP/toolchain"
+          "$DJN_ANDROID_TOOLCHAIN/sdk/build-tools/34.0.0/apksigner" verify --verbose publish/android/djn-proctor.apk
+
+  # The whole release assembly, as a check: build both platforms,
+  # Timeouts are ceilings, not targets. This job carries the
+  # longest one because it alone builds both platforms,
+  # assembles the release and then mutation-tests the checks;
+  # the single-purpose jobs above keep theirs.
+  # regenerate the notices in check mode against the restored
+  # NuGet cache, then run make-release.sh (which re-verifies the
+  # staged copies and generates the SBOM). The APK here is signed
+  # with an ephemeral CI key, so the publisher-certificate check is
+  # explicitly skipped and the assembly is never uploaded; what CI
+  # proves is that assembly, SBOM, and sums all succeed and agree.
+  release-assembly-check:
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Build Windows EXE (src/windows/build.sh)
+        run: bash src/windows/build.sh
+      - name: Notices match the restored packages (check only)
+        run: bash scripts/update-notices.sh --check
+      - name: Build APK with an ephemeral CI key (build check only)
+        run: |
+          export DJN_ANDROID_TOOLCHAIN="$RUNNER_TEMP/toolchain"
+          export DJN_SIGNING_DIR="$RUNNER_TEMP/djn-proctor-signing"
+          export DJN_ALLOW_GENERATE_KEY=1
+          mkdir -p "$DJN_ANDROID_TOOLCHAIN/sdk"
+          test -d "$ANDROID_HOME/build-tools/34.0.0" || { echo "build-tools 34.0.0 missing on runner" >&2; exit 1; }
+          test -d "$ANDROID_HOME/platforms/android-34" || { echo "platform android-34 missing on runner" >&2; exit 1; }
+          ln -s "$ANDROID_HOME/build-tools" "$DJN_ANDROID_TOOLCHAIN/sdk/build-tools"
+          ln -s "$ANDROID_HOME/platforms" "$DJN_ANDROID_TOOLCHAIN/sdk/platforms"
+          ln -s "$JAVA_HOME" "$DJN_ANDROID_TOOLCHAIN/jdk17"
+          curl --proto '=https' --tlsv1.2 --retry 3 -fsSL -o "$DJN_ANDROID_TOOLCHAIN/r8-8.5.35.jar" \
+            https://storage.googleapis.com/r8-releases/raw/8.5.35/r8lib.jar
+          echo "4733945987ee0a840fafc34080b135259e01678412e07212b23f706334290294  $DJN_ANDROID_TOOLCHAIN/r8-8.5.35.jar" | sha256sum -c -
+          cd src/android && bash build.sh
+      - name: Assemble release and SBOM (check only, not uploaded)
+        run: |
+          export DJN_ANDROID_TOOLCHAIN="$RUNNER_TEMP/toolchain"
+          # setup-java exports JAVA_HOME pointing at its own
+          # install, outside the toolchain; make-release.sh only
+          # accepts tool paths inside the toolchain, so point
+          # JAVA_HOME at the toolchain's jdk17 link instead.
+          export JAVA_HOME="$DJN_ANDROID_TOOLCHAIN/jdk17"
+          export DJN_SKIP_CERT_CHECK=1
+          bash scripts/make-release.sh
+          python3 -I scripts/validate-sbom.py publish/release
+          (cd publish/release && sha256sum -c SHA256SUMS)
+      # Every confirmed supply-chain mutation must be caught by
+      # the checks above, exercised against the binaries this job
+      # just built. A mutation that passes fails the job.
+      - name: Mutation-test the supply-chain checks
+        run: python3 -I scripts/mutation-test.py
+
+  # Needs every check job: if any of them fails, this job never
+  # runs and no artifact is uploaded.
+  windows:
+    needs: [checks, core-tests, android-tests, android-apk-build-check, release-assembly-check]
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          global-json-file: global.json
+      # The same script a Windows developer runs: locked restore,
+      # publish, licence texts beside the EXE. One build path, so CI
+      # cannot drift from the local one.
+      - name: Build Windows EXE (src/windows/build.ps1)
+        shell: pwsh
+        run: ./src/windows/build.ps1
+      # Read the finished bundle: exact entry allowlist, excluded
+      # PDFsharp assemblies and fonts absent from bundle and
+      # deps.json, deps versions against the lock file, embedded
+      # runtimeconfig, and embedded licence resources matching the
+      # repository.
+      - name: Verify EXE bundle contents
+        shell: pwsh
+        # A Windows build takes the apphost from the SDK, so the
+        # host pack never lands in the NuGet cache the verifier
+        # compares against; fetch that one package (the verifier
+        # pins its SHA-512) into the cache first.
+        run: |
+          python -I -c "import base64,hashlib,os,urllib.request,zipfile; v='10.0.16'; d=os.path.join(os.path.expanduser('~'),'.nuget','packages','microsoft.netcore.app.host.win-x64',v); os.makedirs(d,exist_ok=True); n=os.path.join(d,'microsoft.netcore.app.host.win-x64.'+v+'.nupkg'); urllib.request.urlretrieve('https://api.nuget.org/v3-flatcontainer/microsoft.netcore.app.host.win-x64/'+v+'/microsoft.netcore.app.host.win-x64.'+v+'.nupkg',n); open(n+'.sha512','w').write(base64.b64encode(hashlib.sha512(open(n,'rb').read()).digest()).decode()); zipfile.ZipFile(n).extractall(d)"
+          python -I scripts/verify-binaries.py --exe publish/windows/DjnProctor.exe --expect-from-source
+      # Unsigned CI build from main, kept briefly for inspection
+      # only. It is not a release and must not be distributed as
+      # one; the name says so and retention is short.
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: djn-proctor-windows-UNSIGNED-ci-only-do-not-distribute-${{ github.sha }}
+          path: publish/windows
+          if-no-files-found: error
+          retention-days: 3

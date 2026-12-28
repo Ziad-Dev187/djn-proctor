@@ -1,0 +1,119 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <!-- Ship the newest runtime patch the SDK knows about, never
+         the bare 10.0.0. global.json pins one exact SDK with
+         rollForward disabled, and the lock file does not pin the
+         runtime packs, so the patch that lands in the EXE follows
+         that SDK. It is recorded in NOTICE, and
+         scripts/verify-binaries.py reads it back out of the
+         embedded runtimeconfig, so the two cannot drift apart
+         silently. -->
+    <TargetLatestRuntimePatch>true</TargetLatestRuntimePatch>
+    <!-- Pin the RID so a stray restore on another OS cannot rewrite
+         packages.lock.json for the wrong runtime. -->
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AssemblyName>DjnProctor</AssemblyName>
+    <RootNamespace>DjnProctor.App</RootNamespace>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <Version>1.0.0</Version>
+    <Company>Ziad Elbadrashini</Company>
+    <Copyright>Copyright (c) Ziad Elbadrashini</Copyright>
+    <Product>Djn Proctor</Product>
+    <Description>Djn Proctor: a strict deep-focus tool you install for yourself. Local only, no account.</Description>
+    <Deterministic>true</Deterministic>
+    <DebugType Condition="'$(Configuration)'=='Release'">none</DebugType>
+    <DebugSymbols Condition="'$(Configuration)'=='Release'">false</DebugSymbols>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- 6.2.4 is the last MIT-licensed PDFsharp. From 6.5.0 the
+         package is AGPL-3.0-only / commercial, which this project
+         must not take on by accident: dependabot is configured to
+         ignore everything above 6.2.4, and any move past 6.2.4
+         needs a licence decision first, not a routine bump. -->
+    <PackageReference Include="PDFsharp" Version="[6.2.4]" />
+    <!-- PDFsharp's other dependency, System.Security.Cryptography.Pkcs,
+         is part of the .NET 10 shared framework, so restore prunes it
+         from the package graph; it ships inside the runtime below and
+         is covered by the runtime notices, not as a separate package. -->
+  </ItemGroup>
+  <!-- The PDFsharp package bundles feature assemblies this app never
+       calls (charting, bar codes, signing, quality snippets, and the
+       WPFonts/Snippets assemblies with their embedded SegoeWP,
+       Oblivious, and xfiles fonts, whose redistribution terms are
+       not documented in the package). Keep them out of the shipped
+       single file: only PdfSharp, PdfSharp.Shared, and
+       PdfSharp.System travel. If the app ever needs one of
+       these, remove it here and complete NOTICE first.
+       Hook point matters: ResolvedFileToPublish is only filled by
+       ComputeResolvedFilesToPublishList, and ComputeFilesToPublish
+       itself depends on GenerateSingleFileBundle, so running before
+       or after ComputeFilesToPublish removes nothing (the bundle is
+       already written). Run after the list is computed and before
+       the bundle and the publish deps file are generated.
+       scripts/verify-binaries.py checks the finished bundle. -->
+  <Target Name="ExcludeUnusedPdfSharpAssemblies"
+          AfterTargets="ComputeResolvedFilesToPublishList"
+          BeforeTargets="GenerateSingleFileBundle;GeneratePublishDependencyFile">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+        Condition="'%(ResolvedFileToPublish.FileName)' == 'PdfSharp.BarCodes' or '%(ResolvedFileToPublish.FileName)' == 'PdfSharp.Charting' or '%(ResolvedFileToPublish.FileName)' == 'PdfSharp.Cryptography' or '%(ResolvedFileToPublish.FileName)' == 'PdfSharp.Quality' or '%(ResolvedFileToPublish.FileName)' == 'PdfSharp.Snippets' or '%(ResolvedFileToPublish.FileName)' == 'PdfSharp.WPFonts'" />
+    </ItemGroup>
+  </Target>
+  <!-- Removing the files is not enough: the generated deps.json still
+       declares the six excluded assemblies as runtime assets of
+       PDFsharp, so the shipped bundle would claim to contain what it
+       does not (and a deps-driven loader or auditor would believe
+       it). Strip those runtime entries from the publish deps file
+       after it is generated and before it is bundled. The pattern
+       matches one runtime entry object; entries are removed with
+       their trailing comma, and a final entry without one is handled
+       by removing the preceding comma instead. Idempotent, so an
+       incremental publish that skips deps generation stays clean.
+       scripts/verify-binaries.py reads the finished bundle and
+       fails if any excluded name survives anywhere in deps.json. -->
+  <Target Name="StripExcludedPdfSharpFromDepsFile"
+          AfterTargets="GeneratePublishDependencyFile"
+          BeforeTargets="GenerateSingleFileBundle"
+          Condition="'$(PublishSingleFile)' == 'true'">
+    <PropertyGroup>
+      <_DepsFilePath>$(IntermediateOutputPath)$(AssemblyName).deps.json</_DepsFilePath>
+      <_DepsText>$([System.IO.File]::ReadAllText($(_DepsFilePath)))</_DepsText>
+      <_DepsPattern>"lib/[^"]*/PdfSharp\.(BarCodes|Charting|Cryptography|Quality|Snippets|WPFonts)\.dll": \{[^}]*\},\s*</_DepsPattern>
+      <_DepsText>$([System.Text.RegularExpressions.Regex]::Replace($(_DepsText), $(_DepsPattern), ''))</_DepsText>
+      <_DepsPatternLast>,\s*"lib/[^"]*/PdfSharp\.(BarCodes|Charting|Cryptography|Quality|Snippets|WPFonts)\.dll": \{[^}]*\}</_DepsPatternLast>
+      <_DepsText>$([System.Text.RegularExpressions.Regex]::Replace($(_DepsText), $(_DepsPatternLast), ''))</_DepsText>
+    </PropertyGroup>
+    <Error Condition="$(_DepsText.Contains('PdfSharp.BarCodes')) or $(_DepsText.Contains('PdfSharp.Charting')) or $(_DepsText.Contains('PdfSharp.Cryptography')) or $(_DepsText.Contains('PdfSharp.Quality')) or $(_DepsText.Contains('PdfSharp.Snippets')) or $(_DepsText.Contains('PdfSharp.WPFonts'))"
+           Text="deps.json still declares an excluded PDFsharp assembly after stripping; the deps format changed, update StripExcludedPdfSharpFromDepsFile" />
+    <WriteLinesToFile File="$(_DepsFilePath)" Lines="$(_DepsText)"
+                      Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
+  <ItemGroup>
+    <ProjectReference Include="..\DjnProctor.Core\DjnProctor.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\..\NOTICE" LogicalName="NOTICE" />
+    <EmbeddedResource Include="..\..\..\LICENSE" LogicalName="LICENSE" />
+    <EmbeddedResource Include="..\..\..\THIRD-PARTY-NOTICES.txt" LogicalName="THIRD-PARTY-NOTICES.txt" />
+    <None Remove="app.ico" />
+    <Resource Include="app.ico" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,38 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  # NuGet: the App project carries every package reference; the
+  # Tests project has none, but listing it keeps the lock files
+  # honest if that changes.
+  #
+  # Not covered here, on purpose: the .NET SDK version in
+  # global.json has no Dependabot ecosystem. Upgrading the SDK is a
+  # manual change that must update global.json, the App lock file
+  # (its ILLink entry names the runtime patch), NOTICE and
+  # THIRD-PARTY-NOTICES.txt together, and review the exact
+  # SDK-to-runtime map in scripts/check-versions.sh (the runtime
+  # patch moves with the SDK); that check fails until they agree
+  # again. The Tests lock file carries no runtime entry and moves
+  # only when its own graph changes.
+  - package-ecosystem: nuget
+    directory: /src/windows/DjnProctor.App
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    ignore:
+      # 6.2.4 is the last MIT-licensed PDFsharp this project
+      # reviewed; from 6.5.0 the package is AGPL-3.0-only /
+      # commercial. Ignore everything above 6.2.4, not just the
+      # versions known today: any move past it needs a licence
+      # decision (or a different PDF library) first, never a
+      # routine bump.
+      - dependency-name: PDFsharp
+        versions: ["> 6.2.4"]
+  - package-ecosystem: nuget
+    directory: /src/windows/DjnProctor.Tests
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
