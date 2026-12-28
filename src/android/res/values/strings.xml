@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Djn Proctor</string>
+    <string name="accessibility_label">Djn Proctor — blocking service</string>
+    <string name="admin_label">Djn Proctor — stronger lock</string>
+    <string name="widget_label">Djn Proctor session</string>
+    <string name="accessibility_description">During a focus session, reads the package, class and type of visible windows so blocked apps in the foreground, split-screen or picture-in-picture get the focus screen. Records time and app name only. Never reads screen text, content descriptions or child nodes.</string>
+</resources>

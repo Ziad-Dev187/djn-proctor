@@ -1,0 +1,61 @@
+**/bin/
+**/obj/
+src/android/build/
+publish/
+.vs/
+*.user
+*.suo
+
+# Signing material, keys, and secrets: never commit.
+# The Android signing dir lives outside the repo; these patterns
+# are the safety net if a copy ever lands inside it.
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.key
+*.pem
+*.der
+id_rsa*
+id_ed25519*
+.env
+.env.*
+*.env
+signing.env
+djn-proctor-signing/
+local.properties
+credentials*
+*secret*
+google-services.json
+
+# Encrypted backups
+*.djnproctor
+
+# Build outputs outside publish/ (publish/ itself is ignored above)
+*.apk
+*.apk.idsig
+*.exe
+*.dll
+*.pdb
+
+# Python bytecode from the verification scripts
+__pycache__/
+*.pyc
+*.pyo
+
+# Archives and package files: build inputs come from the pinned
+# sources, never from a stray archive dropped into the tree.
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.rar
+*.nupkg
+*.snupkg
+*.aab
+
+# Temporary test results
+TestResults/
+*.trx
+test-results/

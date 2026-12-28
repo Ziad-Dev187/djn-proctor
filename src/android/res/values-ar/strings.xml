@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">المراقب</string>
+    <string name="accessibility_label">المراقب — خدمة الحظر</string>
+    <string name="admin_label">المراقب — القفل الأقوى</string>
+    <string name="widget_label">جلسة المراقب</string>
+    <string name="accessibility_description">أثناء جلسة التركيز يقرأ حزمة وصنف ونوع النوافذ المرئية ليعرض شاشة التركيز عند فتح تطبيق محظور في المقدمة أو الشاشة المقسومة أو صورة داخل صورة. يسجل الوقت واسم التطبيق فقط، ولا يقرأ نصوص الشاشة ولا أوصاف المحتوى ولا العقد الفرعية أبدًا.</string>
+</resources>
